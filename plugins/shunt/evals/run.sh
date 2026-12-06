@@ -26,8 +26,10 @@ for arg in "$@"; do
 done
 
 generate_fixture() {
-  local path="$1" lines="$2"
-  if [ "$lines" -eq 0 ]; then
+  local path="$1" lines="$2" bytes="${3:-0}"
+  if [ "$bytes" -gt 0 ]; then
+    head -c "$bytes" /dev/zero | tr '\0' 'a' > "$path"
+  elif [ "$lines" -eq 0 ]; then
     touch "$path"
   else
     seq 1 "$lines" | awk '{print "line "NR}' > "$path"
@@ -40,29 +42,32 @@ setup_fixtures() {
   mkdir -p "$FIXTURES"
 
   local count
-  count=$(jq '.evals | length' "$evals_file")
+  count=$(jq '.evals | length' "$evals_file" | tr -d '\r')
 
   for ((i = 0; i < count; i++)); do
     local fixture
-    fixture=$(jq -r ".evals[$i].fixture" "$evals_file")
+    fixture=$(jq -r ".evals[$i].fixture" "$evals_file" | tr -d '\r')
     [ "$fixture" = "null" ] && continue
 
-    local lines
-    lines=$(jq -r ".evals[$i].fixture.lines" "$evals_file")
+    local lines bytes
+    lines=$(jq -r ".evals[$i].fixture.lines // 0" "$evals_file" | tr -d '\r')
+    bytes=$(jq -r ".evals[$i].fixture.bytes // 0" "$evals_file" | tr -d '\r')
 
     local input_path
-    input_path=$(jq -r ".evals[$i].input.tool_input.file_path // empty" "$evals_file")
+    input_path=$(jq -r ".evals[$i].input.tool_input.file_path // empty" "$evals_file" | tr -d '\r')
     if [ -z "$input_path" ]; then
-      input_path=$(jq -r ".evals[$i].input.tool_input.command // empty" "$evals_file" | sed -E 's/^(cat|head|tail|less|more) +(-[^ ]+ +)*//' | sed 's/ .*//' | tr -d '"'"'")
+      local cmd
+      cmd=$(jq -r ".evals[$i].input.tool_input.command // empty" "$evals_file" | tr -d '\r')
+      if [[ "$cmd" =~ \"([^\"]+)\" ]]; then
+        input_path="${BASH_REMATCH[1]}"
+      else
+        input_path=$(echo "$cmd" | sed -E 's/^.*(cat|head|tail|less|more) +(-[^ ]+ +|[0-9]+ +|< +)*//' | sed 's/ .*//' | tr -d '"'"'")
+      fi
     fi
     input_path=$(echo "$input_path" | sed "s|{{FIXTURES}}|$FIXTURES|")
 
-    # Commands the parser is not meant to extract a path from (grep, git, …)
-    # reduce to the command name itself. Generating that would drop a junk file
-    # in the working directory; the fixtures those evals rely on are created by
-    # their siblings anyway.
     case "$input_path" in
-      "$FIXTURES"/*) generate_fixture "$input_path" "$lines" ;;
+      "$FIXTURES"/*) generate_fixture "$input_path" "$lines" "$bytes" ;;
     esac
   done
 }
@@ -76,12 +81,13 @@ run_eval() {
     local env_cmd=""
     while IFS='=' read -r key val; do
       env_cmd="$env_cmd $key=$val"
-    done < <(echo "$env_json" | jq -r 'to_entries[] | "\(.key)=\(.value)"')
+    done < <(echo "$env_json" | jq -r 'to_entries[] | "\(.key)=\(.value)"' | tr -d '\r')
     result=$(echo "$input" | env $env_cmd bash "$hook" 2>/dev/null)
   else
     result=$(echo "$input" | bash "$hook" 2>/dev/null)
   fi
-  actual=$(echo "$result" | jq -r '.decision')
+  actual=$(echo "$result" | jq -r '.hookSpecificOutput.permissionDecision // .decision // empty' | tr -d '\r')
+  [ "$actual" = "deny" ] && actual="block"
 
   if [ "$actual" = "$expected" ]; then
     printf "  \033[32mPASS\033[0m  %-30s %s\n" "$name" "$reason"
@@ -102,17 +108,17 @@ run_suite() {
   echo "────────────────────────────────────────────────────────────────"
 
   local count
-  count=$(jq '.evals | length' "$evals_file")
+  count=$(jq '.evals | length' "$evals_file" | tr -d '\r')
 
   for ((i = 0; i < count; i++)); do
     local name expected reason input
-    name=$(jq -r ".evals[$i].name" "$evals_file")
-    expected=$(jq -r ".evals[$i].expected_decision" "$evals_file")
-    reason=$(jq -r ".evals[$i].reason" "$evals_file")
-    input=$(jq -c ".evals[$i].input" "$evals_file" | sed "s|{{FIXTURES}}|$FIXTURES|g")
+    name=$(jq -r ".evals[$i].name" "$evals_file" | tr -d '\r')
+    expected=$(jq -r ".evals[$i].expected_decision" "$evals_file" | tr -d '\r')
+    reason=$(jq -r ".evals[$i].reason" "$evals_file" | tr -d '\r')
+    input=$(jq -c ".evals[$i].input" "$evals_file" | tr -d '\r' | sed "s|{{FIXTURES}}|$FIXTURES|g")
 
     local env_json
-    env_json=$(jq -r ".evals[$i].env // empty" "$evals_file")
+    env_json=$(jq -r ".evals[$i].env // empty" "$evals_file" | tr -d '\r')
     run_eval "$hook" "$name" "$input" "$expected" "$reason" "$env_json"
   done
 
@@ -174,7 +180,10 @@ run_benchmark_bulk_read() {
   without_tokens=$(token_estimate "$corpus")
 
   local response
-  response=$("$PLUGIN_DIR/scripts/bulk-read" --question "$question" --paths "${paths_args[@]}" 2>/dev/null) || true
+  response=$("$PLUGIN_DIR/scripts/bulk-read" --question "$question" --paths "${paths_args[@]}" 2>/dev/null) || {
+    echo "Error: benchmark bulk-read failed for index $idx" >&2
+    return 1
+  }
 
   local with_tokens
   with_tokens=$(token_estimate "$response")
@@ -203,7 +212,10 @@ run_benchmark_code_write() {
 
   # Run code-write with --target so output goes to disk
   local target_file="${TMPDIR:-/tmp}/shunt-codegen-output.ts"
-  "$PLUGIN_DIR/scripts/code-write" --spec "$spec" --reference "$reference" --target "$target_file" 2>/dev/null || true
+  "$PLUGIN_DIR/scripts/code-write" --spec "$spec" --reference "$reference" --target "$target_file" --force 2>/dev/null || {
+    echo "Error: benchmark code-write failed for index $idx" >&2
+    return 1
+  }
 
   local generated=""
   [ -f "$target_file" ] && generated=$(cat "$target_file")

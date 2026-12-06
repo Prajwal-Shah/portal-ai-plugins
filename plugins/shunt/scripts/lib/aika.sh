@@ -19,7 +19,7 @@
 # ARG_MAX alongside the environment, and on Linux a single argument is
 # additionally capped at MAX_ARG_STRLEN (128 KiB); macOS has no per-argument
 # cap below its 1 MiB ARG_MAX.
-if [ -z "${SHUNT_MAX_PAYLOAD_BYTES:-}" ]; then
+if [ -z "${SHUNT_MAX_PAYLOAD_BYTES:-}" ] || [[ ! "${SHUNT_MAX_PAYLOAD_BYTES}" =~ ^[0-9]+$ ]]; then
   case "$(uname -s)" in
     Linux) SHUNT_MAX_PAYLOAD_BYTES=120000 ;;
     *)     SHUNT_MAX_PAYLOAD_BYTES=400000 ;;
@@ -28,6 +28,7 @@ fi
 
 # Ceiling for one action invocation; large generations can take a while.
 SHUNT_TIMEOUT_SECONDS="${SHUNT_TIMEOUT_SECONDS:-180}"
+case "$SHUNT_TIMEOUT_SECONDS" in ''|*[!0-9]*) SHUNT_TIMEOUT_SECONDS=180 ;; esac
 
 if [ -n "${PORTAL_CLI_BIN:-}" ]; then
   read -ra SHUNT_PORTAL_CMD <<< "$PORTAL_CLI_BIN"
@@ -40,7 +41,9 @@ fi
 # --instance goes after the action's own args — that is the placement
 # portal-cli documents for action invocations.
 shunt_portal() {
-  "${SHUNT_PORTAL_CMD[@]}" "$@" ${SHUNT_PORTAL_INSTANCE:+--instance "$SHUNT_PORTAL_INSTANCE"}
+  local args=("$@")
+  [ -n "${SHUNT_PORTAL_INSTANCE:-}" ] && args+=(--instance "$SHUNT_PORTAL_INSTANCE")
+  "${SHUNT_PORTAL_CMD[@]}" "${args[@]}"
 }
 
 # mktemp with cleanup on script exit. Usage: shunt_tmpfile <varname>
@@ -101,11 +104,18 @@ shunt_invoke() {
   mode_id="${!override_var:-}"
 
   if [ -n "$mode_id" ]; then mode_key="mode_id"; else mode_key="mode_name"; fi
-  payload=$(jq -n \
+  payload=$(jq -cn \
     --arg key "$mode_key" \
     --arg ref "${mode_id:-$mode_name}" \
     --rawfile message "$message_file" \
     '{($key): $ref, message: $message}')
+
+  if [ -z "${SHUNT_MAX_PAYLOAD_BYTES:-}" ] || [[ ! "${SHUNT_MAX_PAYLOAD_BYTES}" =~ ^[0-9]+$ ]]; then
+    case "$(uname -s)" in
+      Linux) SHUNT_MAX_PAYLOAD_BYTES=120000 ;;
+      *)     SHUNT_MAX_PAYLOAD_BYTES=400000 ;;
+    esac
+  fi
 
   bytes=$(printf '%s' "$payload" | wc -c | tr -d ' ')
   if [ "$bytes" -gt "$SHUNT_MAX_PAYLOAD_BYTES" ]; then
@@ -117,12 +127,12 @@ shunt_invoke() {
 
   # Keep stderr out of the capture: on a successful call, npx install notices
   # or CLI warnings would otherwise corrupt the JSON envelope.
-  stderr_file=$(mktemp)
+  shunt_tmpfile stderr_file || return 1
   response=$(shunt_portal actions aika:invoke-chat --json \
     --timeout-seconds "$SHUNT_TIMEOUT_SECONDS" \
     --input "$payload" 2>"$stderr_file")
   rc=$?
-  err=$(cat "$stderr_file"; rm -f "$stderr_file")
+  err=$(cat "$stderr_file")
 
   if [ "$rc" -ne 0 ]; then
     shunt_report_error "aika:invoke-chat failed" "${response:-$err}"
@@ -147,7 +157,7 @@ shunt_invoke() {
   # only logs a warning server-side and the turn runs mode-less — a generic
   # answer under the wrong instructions. The output names the mode that
   # actually ran, so treat "none" as a failure rather than passing it off.
-  mode=$(printf '%s' "$response" | jq -r '.mode.name // empty' 2>/dev/null)
+  mode=$(printf '%s' "$response" | jq -r '.mode.name // empty' 2>/dev/null | tr -d '\r')
   if [ -z "$mode" ]; then
     echo "Error: the \"$mode_name\" mode was not applied; the answer was discarded." >&2
     if [ -n "$mode_id" ]; then
@@ -156,7 +166,7 @@ shunt_invoke() {
     return 1
   fi
 
-  text=$(printf '%s' "$response" | jq -r '.text // empty' 2>/dev/null)
+  text=$(printf '%s' "$response" | jq -r '.text // empty' 2>/dev/null | tr -d '\r')
   if [ -z "$text" ]; then
     shunt_report_error "aika:invoke-chat returned no text" "$response"
     return 1

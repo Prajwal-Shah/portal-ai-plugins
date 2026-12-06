@@ -140,6 +140,14 @@
       "env": { "SHUNT_MIN_LINES": "abc" },
       "expected_decision": "block",
       "reason": "Non-numeric SHUNT_MIN_LINES falls back to 350 — 351-line file blocked"
+    },
+    {
+      "id": 18,
+      "name": "one-line-minified-bytes",
+      "input": { "tool_input": { "file_path": "{{FIXTURES}}/minified.json" } },
+      "fixture": { "lines": 0, "bytes": 60000 },
+      "expected_decision": "block",
+      "reason": "Single-line file over 50KB byte ceiling — should block"
     }
   ]
 }

@@ -133,10 +133,50 @@
     {
       "id": 17,
       "name": "head-n-space-count",
-      "input": { "tool_input": { "command": "head -n 5 {{FIXTURES}}/large.txt" } },
+      "input": { "tool_input": { "command": "head -n 500 {{FIXTURES}}/large.txt" } },
+      "fixture": { "lines": 800 },
+      "expected_decision": "block",
+      "reason": "-n and count are separate args — still catches large.txt"
+    },
+    {
+      "id": 18,
+      "name": "cat-spaced-path",
+      "input": { "tool_input": { "command": "cat \"{{FIXTURES}}/large file.txt\"" } },
+      "fixture": { "lines": 800 },
+      "expected_decision": "block",
+      "reason": "Quoted path with spaces — should block"
+    },
+    {
+      "id": 19,
+      "name": "cat-small-then-large",
+      "input": { "tool_input": { "command": "cat {{FIXTURES}}/small.txt {{FIXTURES}}/large.txt" } },
       "fixture": null,
-      "expected_decision": "allow",
-      "reason": "Parser bug: -n and 5 are separate args, 5 is treated as file path — file '5' won't exist so allow"
+      "expected_decision": "block",
+      "reason": "Multiple args with large file second — should block"
+    },
+    {
+      "id": 20,
+      "name": "chained-cd-cat",
+      "input": { "tool_input": { "command": "cd . && cat {{FIXTURES}}/large.txt" } },
+      "fixture": { "lines": 800 },
+      "expected_decision": "block",
+      "reason": "Chained command with && — should block"
+    },
+    {
+      "id": 21,
+      "name": "cat-input-redirect",
+      "input": { "tool_input": { "command": "cat < {{FIXTURES}}/large.txt" } },
+      "fixture": { "lines": 800 },
+      "expected_decision": "block",
+      "reason": "Input redirection — should block"
+    },
+    {
+      "id": 22,
+      "name": "bash-minified-bytes",
+      "input": { "tool_input": { "command": "cat {{FIXTURES}}/minified.json" } },
+      "fixture": { "lines": 0, "bytes": 60000 },
+      "expected_decision": "block",
+      "reason": "Single-line file over 50KB byte ceiling — should block"
     }
   ]
 }

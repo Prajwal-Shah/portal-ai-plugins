@@ -1,33 +1,22 @@
 #!/bin/bash
-# Block full-file reads on large files, redirect to /bulk-reader skill
-# Self-contained: all routing logic lives here, no CLAUDE.md needed
+# Block full-file reads on large files, redirect to /bulk-reader skill.
 
-MIN_LINES="${SHUNT_MIN_LINES:-350}"
-case "$MIN_LINES" in ''|*[!0-9]*) MIN_LINES=350 ;; esac
+. "$(cd "$(dirname "$0")" && pwd)/lib/check-threshold.sh"
 
 input=$(cat)
 
-file_path=$(echo "$input" | jq -r '.tool_input.file_path // empty')
-offset=$(echo "$input" | jq -r '.tool_input.offset // empty')
-limit=$(echo "$input" | jq -r '.tool_input.limit // empty')
+file_path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' | tr -d '\r')
+offset=$(printf '%s' "$input" | jq -r '.tool_input.offset // empty' | tr -d '\r')
+limit=$(printf '%s' "$input" | jq -r '.tool_input.limit // empty' | tr -d '\r')
 
-# Allow targeted reads (offset or limit set) — Claude already knows what it needs
+# Allow targeted reads (offset or limit set)
 if [ -n "$offset" ] || [ -n "$limit" ]; then
-  echo '{"decision": "allow"}'
+  shunt_allow
   exit 0
 fi
 
-# Allow if file doesn't exist or path is empty
-if [ -z "$file_path" ] || [ ! -f "$file_path" ]; then
-  echo '{"decision": "allow"}'
-  exit 0
+if reason=$(shunt_check_file_exceeds "$file_path"); then
+  shunt_deny "$reason Use the /bulk-reader skill to delegate this read to AiKA instead of reading it directly. If you need exact content for editing, re-read with an offset/limit for just the section you need."
+else
+  shunt_allow
 fi
-
-# Allow small files — delegation overhead isn't worth it
-lines=$(wc -l < "$file_path" 2>/dev/null | tr -d ' ' || echo "0")
-if [ "$lines" -le "$MIN_LINES" ]; then
-  echo '{"decision": "allow"}'
-  exit 0
-fi
-
-echo "{\"decision\": \"block\", \"reason\": \"File is ${lines} lines (threshold: ${MIN_LINES}). Use the /bulk-reader skill to delegate this read to AiKA instead of reading it directly. If you need exact content for editing, re-read with an offset/limit for just the section you need.\"}"

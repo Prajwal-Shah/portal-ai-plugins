@@ -47,7 +47,7 @@ check() {
   fi
 }
 
-payload_field() { jq -r "$1" "$CAPTURED_PAYLOAD" 2>/dev/null; }
+payload_field() { jq -r "$1" "$CAPTURED_PAYLOAD" 2>/dev/null | tr -d '\r'; }
 
 # ── Invocation ──
 
@@ -148,6 +148,47 @@ case "$report" in
   *)
     check "non-json-error-passed-through" "y" "n" "unparseable output is not swallowed" ;;
 esac
+
+# ── Windows / validation hardening ──
+
+check "compact-json-payload" "0" "$(wc -l < "$CAPTURED_PAYLOAD" | tr -d ' ')" \
+  "jq -cn emits single-line JSON without argv-breaking newlines"
+
+( SHUNT_MAX_PAYLOAD_BYTES="abc"
+  shunt_invoke bulk-reader "$message_file" >/dev/null 2>&1 ) && rc=0 || rc=$?
+check "non-numeric-payload-limit" "0" "$rc" \
+  "non-numeric SHUNT_MAX_PAYLOAD_BYTES falls back to default"
+
+# ── Stubbed CLI checks (bulk-read & code-write) ──
+
+stub_bin="$WORKDIR/bin"
+mkdir -p "$stub_bin"
+cat > "$stub_bin/portal-cli" <<'STUB'
+#!/bin/bash
+cat <<'JSON'
+{"text":"```ts\nconst x = 1;\nconst md = `\n```json\n{}\n```\n`;\n```","mode":{"id":"id-cw","name":"code-writer"}}
+JSON
+STUB
+chmod +x "$stub_bin/portal-cli"
+
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/bulk-read" --paths "$message_file" --question >/dev/null 2>&1 && rc=0 || rc=$?
+check "bulk-read-missing-flag-val" "1" "$rc" "bulk-read fails fast instead of looping"
+
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/code-write" --spec x --reference "$message_file" --target >/dev/null 2>&1 && rc=0 || rc=$?
+check "code-write-missing-flag-val" "1" "$rc" "code-write fails fast instead of looping"
+
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/code-write" --spec x --reference "$message_file" --target "$WORKDIR/no-such-dir/out.ts" >/dev/null 2>&1 && rc=0 || rc=$?
+check "code-write-bad-target-dir" "1" "$rc" "code-write rejects missing target directory"
+
+existing_target="$WORKDIR/existing.ts"
+echo "keep me" > "$existing_target"
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/code-write" --spec x --reference "$message_file" --target "$existing_target" >/dev/null 2>&1 && rc=0 || rc=$?
+check "code-write-no-clobber" "1" "$rc" "code-write refuses to overwrite existing target without --force"
+
+out_target="$WORKDIR/generated.ts"
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/code-write" --spec x --reference "$message_file" --target "$out_target" >/dev/null 2>&1
+grep -q '```json' "$out_target" && has_inner=0 || has_inner=1
+check "code-write-keeps-inner-fence" "0" "$has_inner" "inner markdown fences survive stripping"
 
 rm -rf "$WORKDIR"
 

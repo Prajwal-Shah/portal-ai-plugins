@@ -1,40 +1,197 @@
 #!/bin/bash
-# Block Bash commands that read large files, redirect to /bulk-reader skill
-# Catches cat/head/tail/less/more that bypass the Read hook
+# Block Bash commands that read large files, redirect to /bulk-reader skill.
 
-MIN_LINES="${SHUNT_MIN_LINES:-350}"
-case "$MIN_LINES" in ''|*[!0-9]*) MIN_LINES=350 ;; esac
+. "$(cd "$(dirname "$0")" && pwd)/lib/check-threshold.sh"
 
 input=$(cat)
 
-command=$(echo "$input" | jq -r '.tool_input.command // empty')
-[ -z "$command" ] && { echo '{"decision": "allow"}'; exit 0; }
+command=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' | tr -d '\r')
+cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' | tr -d '\r')
 
-# Skip piped commands (cat file | grep) — those are targeted reads
-echo "$command" | grep -qE '\|' && { echo '{"decision": "allow"}'; exit 0; }
+if [ -z "$command" ]; then
+  shunt_allow
+  exit 0
+fi
 
-# Skip redirections (cat file > out) — not a read-into-context operation
-echo "$command" | grep -qE '>' && { echo '{"decision": "allow"}'; exit 0; }
+resolve_path() {
+  local p="$1" base="$2" var
+  case "$p" in
+    "~")   p="$HOME" ;;
+    "~/"*) p="$HOME/${p#\~/}" ;;
+  esac
+  if [[ "$p" =~ ^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$ ]]; then
+    var="${BASH_REMATCH[1]}"
+    p="${!var}${BASH_REMATCH[2]}"
+  fi
+  case "$p" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) [ -n "$base" ] && p="$base/$p" ;;
+  esac
+  printf '%s\n' "$p"
+}
 
-# Extract file path from read commands, stripping flags (e.g. cat -n, head -100)
-file_path=""
-if echo "$command" | grep -qE '^(cat|head|tail|less|more) '; then
-  # Remove the command name, then strip any flags (-n, -100, --number, etc.)
-  args=$(echo "$command" | sed -E 's/^(cat|head|tail|less|more) +//')
-  for arg in $args; do
-    case "$arg" in
-      -*) continue ;;
-      *)  file_path=$(echo "$arg" | tr -d '"'"'"); break ;;
-    esac
+check_segment() {
+  local has_pipe_or_redir="$1"
+  shift
+  [ "$has_pipe_or_redir" -eq 1 ] && return 1
+  [ $# -eq 0 ] && return 1
+
+  local cmd="${1##*/}"
+  shift
+  case "$cmd" in
+    cat|head|tail|less|more) ;;
+    *) return 1 ;;
+  esac
+
+  local skip_next=0 end_of_flags=0 arg resolved match reason
+  for arg in "$@"; do
+    if [ "$skip_next" -eq 1 ]; then
+      skip_next=0
+      continue
+    fi
+    if [ "$arg" = "<" ]; then
+      continue
+    fi
+    if [ "$end_of_flags" -eq 0 ] && [ "$arg" = "--" ]; then
+      end_of_flags=1
+      continue
+    fi
+    if [ "$end_of_flags" -eq 0 ] && [[ "$arg" == -* ]] && [ "$arg" != "-" ]; then
+      case "$cmd:$arg" in
+        head:-n|head:-c|head:--lines|head:--bytes|tail:-n|tail:-c|tail:--lines|tail:--bytes)
+          skip_next=1 ;;
+      esac
+      continue
+    fi
+
+    resolved=$(resolve_path "$arg" "$cwd")
+    if [[ "$resolved" == *[\*\?\[]* ]]; then
+      while IFS= read -r match; do
+        if reason=$(shunt_check_file_exceeds "$match"); then
+          printf '%s\n' "$reason"
+          return 0
+        fi
+      done < <(compgen -G "$resolved" 2>/dev/null || true)
+    else
+      if reason=$(shunt_check_file_exceeds "$resolved"); then
+        printf '%s\n' "$reason"
+        return 0
+      fi
+    fi
   done
+  return 1
+}
+
+# Tokenize command respecting quotes and splitting on &&, ||, ;
+len=${#command}
+i=0
+tok=""
+in_tok=0
+quote=""
+seg_tokens=()
+seg_skip=0
+
+while [ "$i" -lt "$len" ]; do
+  ch="${command:$i:1}"
+  next="${command:$((i + 1)):1}"
+
+  if [ -n "$quote" ]; then
+    if [ "$ch" = "$quote" ]; then
+      quote=""
+    elif [ "$quote" = '"' ] && [ "$ch" = '\' ] && [ $((i + 1)) -lt "$len" ]; then
+      tok+="$next"
+      i=$((i + 2))
+      continue
+    else
+      tok+="$ch"
+    fi
+    in_tok=1
+    i=$((i + 1))
+    continue
+  fi
+
+  if [ "$ch" = '\' ] && [ $((i + 1)) -lt "$len" ]; then
+    tok+="$next"
+    in_tok=1
+    i=$((i + 2))
+    continue
+  fi
+
+  if [ "$ch" = "'" ] || [ "$ch" = '"' ]; then
+    quote="$ch"
+    in_tok=1
+    i=$((i + 1))
+    continue
+  fi
+
+  # Segment separators: ;, &&, ||
+  if [ "$ch" = ";" ] || { [ "$ch" = "&" ] && [ "$next" = "&" ]; } || { [ "$ch" = "|" ] && [ "$next" = "|" ]; }; then
+    if [ "$in_tok" -eq 1 ]; then
+      seg_tokens+=("$tok")
+      tok=""
+      in_tok=0
+    fi
+    if reason=$(check_segment "$seg_skip" "${seg_tokens[@]}"); then
+      shunt_deny "$reason Use the /bulk-reader skill to delegate this read to AiKA instead of cat/head/tail."
+      exit 0
+    fi
+    seg_tokens=()
+    seg_skip=0
+    if [ "$ch" != ";" ]; then
+      i=$((i + 2))
+    else
+      i=$((i + 1))
+    fi
+    continue
+  fi
+
+  # Pipe or output redirect: mark this segment as targeted/non-context
+  if [ "$ch" = "|" ] || [ "$ch" = ">" ]; then
+    seg_skip=1
+    if [ "$in_tok" -eq 1 ]; then
+      seg_tokens+=("$tok")
+      tok=""
+      in_tok=0
+    fi
+    i=$((i + 1))
+    continue
+  fi
+
+  # Input redirect: separate token
+  if [ "$ch" = "<" ]; then
+    if [ "$in_tok" -eq 1 ]; then
+      seg_tokens+=("$tok")
+      tok=""
+      in_tok=0
+    fi
+    seg_tokens+=("<")
+    i=$((i + 1))
+    continue
+  fi
+
+  case "$ch" in
+    ' '|$'\t'|$'\n')
+      if [ "$in_tok" -eq 1 ]; then
+        seg_tokens+=("$tok")
+        tok=""
+        in_tok=0
+      fi
+      ;;
+    *)
+      tok+="$ch"
+      in_tok=1
+      ;;
+  esac
+  i=$((i + 1))
+done
+
+if [ "$in_tok" -eq 1 ]; then
+  seg_tokens+=("$tok")
 fi
 
-[ -z "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
-[ ! -f "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
-
-lines=$(wc -l < "$file_path" 2>/dev/null | tr -d ' ' || echo "0")
-if [ "$lines" -gt "$MIN_LINES" ]; then
-  echo "{\"decision\": \"block\", \"reason\": \"File is ${lines} lines (threshold: ${MIN_LINES}). Use the /bulk-reader skill to delegate this read to AiKA instead of cat/head/tail.\"}"
-else
-  echo '{"decision": "allow"}'
+if reason=$(check_segment "$seg_skip" "${seg_tokens[@]}"); then
+  shunt_deny "$reason Use the /bulk-reader skill to delegate this read to AiKA instead of cat/head/tail."
+  exit 0
 fi
+
+shunt_allow
