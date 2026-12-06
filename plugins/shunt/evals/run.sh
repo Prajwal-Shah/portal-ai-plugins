@@ -150,6 +150,31 @@ run_transport_suite() {
   TOTAL=$((TOTAL + p + f))
 }
 
+run_multi_ide_suite() {
+  echo ""
+  echo "Multi-IDE (manifests, rules, Cursor hook schema)"
+  echo "────────────────────────────────────────────────────────────────"
+
+  local output counts p f
+  output=$(bash "$SCRIPT_DIR/multi-ide-evals.sh" 2>&1) || true
+
+  printf '%s\n' "$output" | grep -v '^## ' || true
+  counts=$(printf '%s\n' "$output" | grep '^## ' | tail -1 || true)
+  p=$(printf '%s' "$counts" | awk '{print $2}')
+  f=$(printf '%s' "$counts" | awk '{print $3}')
+
+  if [ -z "$p" ]; then
+    printf "  \033[31mFAIL\033[0m  %-32s suite did not report results\n" "multi-ide-evals"
+    FAILED=$((FAILED + 1))
+    TOTAL=$((TOTAL + 1))
+    return
+  fi
+
+  PASSED=$((PASSED + p))
+  FAILED=$((FAILED + f))
+  TOTAL=$((TOTAL + p + f))
+}
+
 # ── Benchmark helpers ──
 
 token_estimate() {
@@ -307,6 +332,7 @@ run_benchmarks() {
 run_suite "$SCRIPT_DIR/../hooks/check-file-size" "$SCRIPT_DIR/hook-evals.json" "Read hook (check-file-size)"
 run_suite "$SCRIPT_DIR/../hooks/check-bash-read" "$SCRIPT_DIR/bash-hook-evals.json" "Bash hook (check-bash-read)"
 run_transport_suite
+run_multi_ide_suite
 
 echo ""
 echo "════════════════════════════════════════════════════════════════"

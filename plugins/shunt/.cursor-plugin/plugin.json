@@ -15,5 +15,7 @@
     "delegation",
     "aika"
   ],
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "rules": "./rules/",
+  "hooks": "./hooks/cursor-hooks.json"
 }

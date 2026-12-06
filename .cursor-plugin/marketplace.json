@@ -16,7 +16,6 @@
     },
     {
       "name": "shunt",
-      "version": "0.2.0",
       "description": "Shunts I/O-heavy work to AiKA modes or lightweight subagents to save tokens.",
       "source": "./plugins/shunt"
     }

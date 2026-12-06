@@ -47,11 +47,13 @@ else
   check "ide-rules-present" "ok" "missing" "rules/AGENTS.md present"
 fi
 
-# 4. Cursor hooks.json exists and is valid JSON
-if [ -f "$PLUGIN_DIR/hooks/cursor-hooks.json" ] && jq empty "$PLUGIN_DIR/hooks/cursor-hooks.json" >/dev/null 2>&1; then
-  check "cursor-hooks-json" "ok" "ok" "cursor-hooks.json valid"
+# 4. Cursor hooks.json exists, is valid JSON, and is wired in .cursor-plugin/plugin.json
+if [ -f "$PLUGIN_DIR/hooks/cursor-hooks.json" ] \
+  && jq empty "$PLUGIN_DIR/hooks/cursor-hooks.json" >/dev/null 2>&1 \
+  && jq -e '.hooks == "./hooks/cursor-hooks.json" and .rules == "./rules/"' "$PLUGIN_DIR/.cursor-plugin/plugin.json" >/dev/null 2>&1; then
+  check "cursor-hooks-json" "ok" "ok" "cursor-hooks.json valid and wired in plugin.json"
 else
-  check "cursor-hooks-json" "ok" "missing" "cursor-hooks.json valid"
+  check "cursor-hooks-json" "ok" "missing" "cursor-hooks.json valid and wired in plugin.json"
 fi
 
 # 5. Cursor mode (CURSOR_VERSION=1) emits Cursor permission JSON
