@@ -1,0 +1,14 @@
+{
+  "name": "shunt",
+  "displayName": "Shunt",
+  "version": "0.2.0",
+  "description": "Routes bulk file reading and boilerplate generation to lightweight workers (AiKA modes or subagents) to keep the main context window small.",
+  "author": "Spotify",
+  "homepage": "https://backstage.spotify.com/docs/portal",
+  "repository": "https://github.com/spotify/portal-ai-plugins",
+  "license": "Apache-2.0",
+  "suggestedPrompts": [
+    "/bulk-reader summarize what these large files do",
+    "/code-writer generate unit tests matching this reference file"
+  ]
+}

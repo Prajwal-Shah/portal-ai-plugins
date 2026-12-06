@@ -7,14 +7,31 @@ case "$MIN_LINES" in ''|*[!0-9]*) MIN_LINES=350 ;; esac
 
 input=$(cat)
 
-command=$(echo "$input" | jq -r '.tool_input.command // empty')
-[ -z "$command" ] && { echo '{"decision": "allow"}'; exit 0; }
+emit_allow() {
+  if [ -n "${CURSOR_VERSION:-}" ]; then
+    echo '{"permission":"allow"}'
+  else
+    echo '{"decision": "allow"}'
+  fi
+}
+
+emit_block() {
+  local reason="$1"
+  if [ -n "${CURSOR_VERSION:-}" ]; then
+    jq -cn --arg msg "$reason" '{"permission":"deny","user_message":$msg,"agent_message":$msg}'
+  else
+    jq -cn --arg reason "$reason" '{"decision":"block","reason":$reason}'
+  fi
+}
+
+command=$(echo "$input" | jq -r '.tool_input.command // .command // empty' | tr -d '\r')
+[ -z "$command" ] && { emit_allow; exit 0; }
 
 # Skip piped commands (cat file | grep) — those are targeted reads
-echo "$command" | grep -qE '\|' && { echo '{"decision": "allow"}'; exit 0; }
+echo "$command" | grep -qE '\|' && { emit_allow; exit 0; }
 
 # Skip redirections (cat file > out) — not a read-into-context operation
-echo "$command" | grep -qE '>' && { echo '{"decision": "allow"}'; exit 0; }
+echo "$command" | grep -qE '>' && { emit_allow; exit 0; }
 
 # Extract file path from read commands, stripping flags (e.g. cat -n, head -100)
 file_path=""
@@ -29,12 +46,12 @@ if echo "$command" | grep -qE '^(cat|head|tail|less|more) '; then
   done
 fi
 
-[ -z "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
-[ ! -f "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
+[ -z "$file_path" ] && { emit_allow; exit 0; }
+[ ! -f "$file_path" ] && { emit_allow; exit 0; }
 
 lines=$(wc -l < "$file_path" 2>/dev/null | tr -d ' ' || echo "0")
 if [ "$lines" -gt "$MIN_LINES" ]; then
-  echo "{\"decision\": \"block\", \"reason\": \"File is ${lines} lines (threshold: ${MIN_LINES}). Use the /bulk-reader skill to delegate this read to AiKA instead of cat/head/tail.\"}"
+  emit_block "File is ${lines} lines (threshold: ${MIN_LINES}). Use the /bulk-reader skill to delegate this read to AiKA instead of cat/head/tail."
 else
-  echo '{"decision": "allow"}'
+  emit_allow
 fi

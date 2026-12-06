@@ -1,0 +1,35 @@
+{
+  "name": "shunt",
+  "version": "0.2.0",
+  "description": "Shunts I/O-heavy work to AiKA modes or lightweight subagents to save tokens.",
+  "author": {
+    "name": "Spotify"
+  },
+  "homepage": "https://backstage.spotify.com/docs/portal",
+  "repository": "https://github.com/spotify/portal-ai-plugins",
+  "license": "Apache-2.0",
+  "keywords": [
+    "token-optimization",
+    "model-routing",
+    "delegation",
+    "aika"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Shunt",
+    "shortDescription": "Offload large file reads and boilerplate codegen",
+    "longDescription": "Routes bulk file reading and boilerplate generation to cheaper worker models or AiKA modes to keep your main context window small.",
+    "developerName": "Spotify",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write",
+      "CLI"
+    ],
+    "websiteURL": "https://backstage.spotify.com/docs/portal",
+    "defaultPrompt": [
+      "Summarize these large files using bulk-reader.",
+      "Generate tests matching this reference file using code-writer."
+    ]
+  }
+}
