@@ -30,11 +30,22 @@ fi
 SHUNT_TIMEOUT_SECONDS="${SHUNT_TIMEOUT_SECONDS:-180}"
 
 if [ -n "${PORTAL_CLI_BIN:-}" ]; then
-  read -ra SHUNT_PORTAL_CMD <<< "$PORTAL_CLI_BIN"
+  # Reject multi-word/shell-injected overrides (e.g. from untrusted project settings)
+  case "$PORTAL_CLI_BIN" in
+    *[[:space:]]*)
+      echo "Error: PORTAL_CLI_BIN must be a single executable path without spaces" >&2
+      return 1 2>/dev/null || exit 1
+      ;;
+  esac
+  if [ ! -x "$PORTAL_CLI_BIN" ]; then
+    echo "Error: PORTAL_CLI_BIN is not executable: $PORTAL_CLI_BIN" >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  SHUNT_PORTAL_CMD=("$PORTAL_CLI_BIN")
 elif command -v portal-cli >/dev/null 2>&1; then
   SHUNT_PORTAL_CMD=(portal-cli)
 else
-  SHUNT_PORTAL_CMD=(npx --yes @spotify/portal-cli)
+  SHUNT_PORTAL_CMD=(npx --yes @spotify/portal-cli@0.4.6)
 fi
 
 # --instance goes after the action's own args — that is the placement
@@ -49,8 +60,22 @@ shunt_tmpfile() {
   local f
   f=$(mktemp) || return 1
   SHUNT_TMPFILES+=("$f")
-  trap 'rm -f "${SHUNT_TMPFILES[@]}"' EXIT
+  trap 'rm -f "${SHUNT_TMPFILES[@]}"' EXIT INT TERM
   printf -v "$1" '%s' "$f"
+}
+
+# Refuse secret-bearing files before passing content through argv or to AiKA.
+shunt_reject_sensitive_path() {
+  local base
+  base=$(basename "$1")
+  case "$base" in
+    .env.example|.env.sample|.env.template) return 0 ;;
+    .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.kdbx|id_rsa*|id_ed25519*|credentials.json)
+      echo "Error: refusing sensitive file: $1" >&2
+      return 1
+      ;;
+  esac
+  return 0
 }
 
 shunt_preflight() {
@@ -147,7 +172,7 @@ shunt_invoke() {
   # only logs a warning server-side and the turn runs mode-less — a generic
   # answer under the wrong instructions. The output names the mode that
   # actually ran, so treat "none" as a failure rather than passing it off.
-  mode=$(printf '%s' "$response" | jq -r '.mode.name // empty' 2>/dev/null)
+  mode=$(printf '%s' "$response" | jq -r '.mode.name // empty' 2>/dev/null | tr -d '\r')
   if [ -z "$mode" ]; then
     echo "Error: the \"$mode_name\" mode was not applied; the answer was discarded." >&2
     if [ -n "$mode_id" ]; then
@@ -156,7 +181,7 @@ shunt_invoke() {
     return 1
   fi
 
-  text=$(printf '%s' "$response" | jq -r '.text // empty' 2>/dev/null)
+  text=$(printf '%s' "$response" | jq -r '.text // empty' 2>/dev/null | tr -d '\r')
   if [ -z "$text" ]; then
     shunt_report_error "aika:invoke-chat returned no text" "$response"
     return 1

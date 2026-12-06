@@ -91,3 +91,7 @@ npx @spotify/portal-cli <command>
 
 Setup verifies the required `auth`, `actions`, `owner`, `search`, and `service`
 commands before proceeding.
+
+## Contributing
+
+Pull requests on this repository are currently limited to collaborators. Outside contributors are welcome to open an issue and link a branch or diff from their fork so a collaborator can review and merge it.

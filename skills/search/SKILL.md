@@ -9,7 +9,7 @@ Use the Portal CLI search command as the source of truth:
 
 ```bash
 npx @spotify/portal-cli search --help
-npx @spotify/portal-cli search <query> --limit 10 --json
+npx @spotify/portal-cli search '<query>' --limit 10 --json
 ```
 
 ## Search workflow

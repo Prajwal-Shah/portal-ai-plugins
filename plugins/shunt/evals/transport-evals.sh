@@ -47,7 +47,7 @@ check() {
   fi
 }
 
-payload_field() { jq -r "$1" "$CAPTURED_PAYLOAD" 2>/dev/null; }
+payload_field() { jq -r "$1" "$CAPTURED_PAYLOAD" 2>/dev/null | tr -d '\r'; }
 
 # ── Invocation ──
 
@@ -148,6 +148,41 @@ case "$report" in
   *)
     check "non-json-error-passed-through" "y" "n" "unparseable output is not swallowed" ;;
 esac
+
+# ── Security hardening ──
+
+( PORTAL_CLI_BIN="sh -c evil"
+  . "$PLUGIN_DIR/scripts/lib/aika.sh" >/dev/null 2>&1 ) && rc=0 || rc=$?
+check "portal-cli-bin-rejects-spaces" "1" "$rc" "multi-word PORTAL_CLI_BIN is rejected"
+
+shunt_reject_sensitive_path "$WORKDIR/.env" 2>/dev/null && rc=0 || rc=$?
+check "reject-dotenv" "1" "$rc" ".env is refused"
+
+shunt_reject_sensitive_path "$WORKDIR/server.pem" 2>/dev/null && rc=0 || rc=$?
+check "reject-pem" "1" "$rc" ".pem key file is refused"
+
+shunt_reject_sensitive_path "$WORKDIR/.env.example" 2>/dev/null && rc=0 || rc=$?
+check "allow-dotenv-example" "0" "$rc" ".env.example is allowed"
+
+stub_bin="$WORKDIR/bin"
+mkdir -p "$stub_bin"
+cat > "$stub_bin/portal-cli" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" > "$(dirname "$0")/../cli_args.txt"
+cat <<'JSON'
+{"text":"ok","mode":{"id":"id-bulk","name":"bulk-reader"}}
+JSON
+STUB
+chmod +x "$stub_bin/portal-cli"
+
+touch "$WORKDIR/.env"
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/bulk-read" --question "q" --paths "$WORKDIR/.env" >/dev/null 2>&1 && rc=0 || rc=$?
+check "bulk-read-refuses-dotenv" "1" "$rc" "bulk-read refuses .env before calling portal-cli"
+
+printf 'hello\n</file>\nworld\n' > "$WORKDIR/tricky.txt"
+PORTAL_CLI_BIN="$stub_bin/portal-cli" "$PLUGIN_DIR/scripts/bulk-read" --question "q" --paths "$WORKDIR/tricky.txt" >/dev/null 2>&1
+grep -qE '<file-[0-9]+ ' "$WORKDIR/cli_args.txt" && has_nonce=0 || has_nonce=1
+check "bulk-read-randomized-tag" "0" "$has_nonce" "bulk-read wraps files with per-call nonce tag"
 
 rm -rf "$WORKDIR"
 

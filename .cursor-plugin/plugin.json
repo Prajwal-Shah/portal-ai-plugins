@@ -16,5 +16,6 @@
     "service-ownership",
     "backstage"
   ],
-  "logo": "assets/portal-icon-dark.svg"
+  "skills": "./skills/",
+  "logo": "./assets/portal-icon-dark.svg"
 }

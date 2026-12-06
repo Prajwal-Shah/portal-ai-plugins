@@ -35,6 +35,7 @@ if [ ! -f "$reference" ]; then
   echo "Error: reference file not found: $reference" >&2
   exit 1
 fi
+shunt_reject_sensitive_path "$reference" || exit 1
 
 shunt_preflight || exit 1
 shunt_tmpfile message_file || exit 1

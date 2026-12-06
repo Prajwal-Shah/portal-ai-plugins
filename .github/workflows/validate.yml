@@ -1,0 +1,30 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate JSON manifests and eval fixtures
+        run: |
+          find . -name '*.json' -not -path './.git/*' -exec jq empty {} +
+
+      - name: Run ShellCheck on shunt scripts
+        run: |
+          shellcheck -x \
+            plugins/shunt/hooks/check-file-size \
+            plugins/shunt/hooks/check-bash-read \
+            plugins/shunt/scripts/lib/aika.sh \
+            plugins/shunt/scripts/bulk-read \
+            plugins/shunt/scripts/code-write \
+            plugins/shunt/evals/run.sh \
+            plugins/shunt/evals/transport-evals.sh
+
+      - name: Run shunt hook and transport evals
+        run: bash plugins/shunt/evals/run.sh

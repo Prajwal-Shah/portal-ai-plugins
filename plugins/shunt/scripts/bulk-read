@@ -34,19 +34,20 @@ for path in "${paths[@]}"; do
     echo "Error: file not found or unreadable: $path" >&2
     exit 1
   fi
+  shunt_reject_sensitive_path "$path" || exit 1
 done
 
 shunt_preflight || exit 1
 shunt_tmpfile message_file || exit 1
 
-# Wrap each file in XML tags so the model sees clear boundaries. Stream
-# straight into the message file: no corpus-sized shell variable, and file
-# contents survive byte-for-byte.
+# Wrap each file in randomized XML tags so untrusted content cannot break out.
+nonce="${$}${RANDOM}"
 for path in "${paths[@]}"; do
+  safe_path="${path//\"/&quot;}"
   {
-    printf '<file path="%s">\n' "$path"
+    printf '<file-%s path="%s">\n' "$nonce" "$safe_path"
     cat "$path"
-    printf '</file>\n\n'
+    printf '</file-%s>\n\n' "$nonce"
   } >> "$message_file"
 done
 printf 'Question: %s\n' "$question" >> "$message_file"
